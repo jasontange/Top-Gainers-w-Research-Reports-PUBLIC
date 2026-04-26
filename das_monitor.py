@@ -629,13 +629,23 @@ class DilutionOverlay:
 
         ticker_url = f"https://app.askedgar.io/ticker/{ticker}"
 
-        if not report or not report.get("report_text"):
+        from datetime import datetime
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        has_text = bool(report and report.get("report_text"))
+        report_date = ""
+        if has_text:
+            report_date = (report.get("created_at") or report.get("last_updated") or "")[:10]
+        is_stale = report_date != today_str
+
+        if is_stale:
             tk.Label(
                 body,
-                text=f"No research report available for {ticker}.\n"
-                     "Reports are generated within minutes of a ticker hitting +40% on the day.",
-                fg=FG_DIM, bg=BG_CARD, font=FONT_UI, justify="left", anchor="w",
-            ).pack(fill="x")
+                text="NO RESEARCH REPORT TODAY — ticker did not hit +50%",
+                fg="white", bg="#A93232",
+                font=FONT_UI_BOLD, padx=10, pady=6, anchor="w",
+            ).pack(fill="x", pady=(0, 8))
+
+        if not has_text:
             self._bind_card_click(card, ticker_url)
             return
 
