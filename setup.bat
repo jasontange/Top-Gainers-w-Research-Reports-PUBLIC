@@ -1,6 +1,6 @@
 @echo off
 echo ============================================
-echo  Ask Edgar Dilution Monitor - Setup
+echo  Ask Edgar Research Report Monitor - Setup
 echo ============================================
 echo.
 
@@ -36,12 +36,15 @@ if not exist .env (
     echo ============================================
     echo.
     echo 1. Open the .env file in this folder
-    echo 2. Replace "your_api_key_here" with your Ask Edgar API key
-    echo 3. Save the file
+    echo 2. Replace "your_askedgar_api_key_here" with your Ask Edgar API key
+    echo 3. (Optional) Replace "your_session_id_here" with your TradingView sessionid for real-time prices
+    echo 4. Save the file
     echo.
-    echo Don't have keys? Request free trials at:
-    echo   Ask Edgar: https://www.askedgar.io/api-trial
-    echo   Massive:   https://massive.com
+    echo Don't have an Ask Edgar key? Request a free trial at:
+    echo   https://www.askedgar.io/api-trial
+    echo.
+    echo TradingView session cookie walkthrough:
+    echo   https://www.loom.com/share/a473bf8a4eb6405e83e19cf37c0add2f
     echo.
 ) else (
     echo .env file already exists - skipping.
