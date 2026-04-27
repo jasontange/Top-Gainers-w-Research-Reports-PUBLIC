@@ -763,12 +763,26 @@ class DilutionOverlay:
         is_stale = report_date != today_str
 
         if is_stale:
+            banner_row = tk.Frame(body, bg=BG_CARD)
+            banner_row.pack(fill="x", pady=(0, 8))
+
             tk.Label(
-                body,
+                banner_row,
                 text="NO RESEARCH REPORT TODAY — ticker did not hit +50%",
                 fg="white", bg="#A93232",
                 font=FONT_UI_BOLD, padx=10, pady=6, anchor="w",
-            ).pack(fill="x", pady=(0, 8))
+            ).pack(side="left", fill="x", expand=True)
+
+            def _refresh_report(t=ticker):
+                _api_cache.pop(f"research:{t}", None)
+                self._on_ticker_change(t)
+
+            refresh_btn = tk.Label(
+                banner_row, text=" ↻ Check Again ", fg="white", bg="#4A525C",
+                font=FONT_UI_BOLD, padx=8, pady=6, cursor="hand2",
+            )
+            refresh_btn.pack(side="right")
+            refresh_btn.bind("<Button-1>", lambda e: _refresh_report())
 
         if not has_text:
             self._bind_card_click(card, ticker_url)
