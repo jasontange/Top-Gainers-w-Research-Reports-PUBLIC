@@ -569,6 +569,8 @@ class DilutionOverlay:
             w.bind("<Button-1>", lambda e, u=u: webbrowser.open(u))
             w.config(cursor="hand2")
         def _bind_all(widget):
+            if getattr(widget, "_no_card_click", False):
+                return
             _bind(widget)
             for child in widget.winfo_children():
                 _bind_all(child)
@@ -763,25 +765,23 @@ class DilutionOverlay:
         is_stale = report_date != today_str
 
         if is_stale:
-            banner_row = tk.Frame(body, bg=BG_CARD)
-            banner_row.pack(fill="x", pady=(0, 8))
-
             tk.Label(
-                banner_row,
+                body,
                 text="NO RESEARCH REPORT TODAY — ticker did not hit +50%",
                 fg="white", bg="#A93232",
                 font=FONT_UI_BOLD, padx=10, pady=6, anchor="w",
-            ).pack(side="left", fill="x", expand=True)
+            ).pack(fill="x")
 
             def _refresh_report(t=ticker):
                 _api_cache.pop(f"research:{t}", None)
                 self._on_ticker_change(t)
 
             refresh_btn = tk.Label(
-                banner_row, text=" ↻ Check Again ", fg="white", bg="#4A525C",
-                font=FONT_UI_BOLD, padx=8, pady=6, cursor="hand2",
+                body, text=" ↻ Check for Today's Report ", fg=ACCENT, bg=BG_ROW,
+                font=FONT_UI_BOLD, padx=10, pady=6, cursor="hand2",
             )
-            refresh_btn.pack(side="right")
+            refresh_btn.pack(fill="x", pady=(4, 8))
+            refresh_btn._no_card_click = True
             refresh_btn.bind("<Button-1>", lambda e: _refresh_report())
 
         if not has_text:
