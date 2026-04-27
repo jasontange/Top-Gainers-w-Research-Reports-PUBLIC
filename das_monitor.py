@@ -29,6 +29,7 @@ ASKEDGAR_API_KEY = os.environ.get("ASKEDGAR_API_KEY", "")
 DILUTION_API_URL = "https://eapi.askedgar.io/enterprise/v1/dilution-rating"
 SCREENER_API_URL = "https://eapi.askedgar.io/enterprise/v1/screener"
 RESEARCH_REPORT_URL = "https://eapi.askedgar.io/v1/research-reports-short"
+NEWS_API_URL = "https://eapi.askedgar.io/v1/news-basic"
 
 TRADINGVIEW_SESSION_ID = os.environ.get("TRADINGVIEW_SESSION_ID", "")
 GAINERS_REFRESH_SECS = 60
@@ -36,6 +37,7 @@ MIN_GAINER_PCT = 15
 
 # ── API cache ──────────────────────────────────────────────────────────────
 CACHE_TTL_SECS = 1800  # default 30 min
+CACHE_TTL_MISS_SECS = 300  # cache "no data" results for 5 min
 _api_cache = {}  # key -> (expiry_ts, data)
 _CACHE_SENTINEL = "__no_data__"
 
@@ -48,8 +50,9 @@ def _seconds_until_midnight() -> int:
     return int((midnight - now).total_seconds())
 
 
-def _cached_fetch(cache_key: str, fetch_fn, ttl: int | None = None):
-    """Cache result with absolute expiry. ttl=None caches until midnight."""
+def _cached_fetch(cache_key: str, fetch_fn, ttl: int | None = None, miss_ttl: int | None = None):
+    """Cache result with absolute expiry. ttl=None caches until midnight.
+    miss_ttl: shorter TTL for None results so fresh data is picked up sooner."""
     if ttl is None:
         ttl = _seconds_until_midnight()
     now = time.time()
@@ -58,7 +61,8 @@ def _cached_fetch(cache_key: str, fetch_fn, ttl: int | None = None):
         if now < expiry:
             return None if data is _CACHE_SENTINEL else data
     data = fetch_fn()
-    _api_cache[cache_key] = (now + ttl, _CACHE_SENTINEL if data is None else data)
+    effective_ttl = ttl if data is not None else (miss_ttl if miss_ttl is not None else ttl)
+    _api_cache[cache_key] = (now + effective_ttl, _CACHE_SENTINEL if data is None else data)
     return data
 
 
@@ -290,7 +294,58 @@ def fetch_research_report(ticker: str) -> dict | None:
         except Exception as e:
             print(f"Research report API error for {ticker}: {e}")
         return None
-    return _cached_fetch(f"research:{ticker}", _fetch, ttl=CACHE_TTL_SECS)
+    return _cached_fetch(f"research:{ticker}", _fetch, ttl=CACHE_TTL_SECS, miss_ttl=CACHE_TTL_MISS_SECS)
+
+
+def fetch_news(ticker: str) -> list[dict] | None:
+    """Fetch raw news/filings list for a ticker (cached 5 min)."""
+    def _fetch():
+        try:
+            resp = requests.get(
+                NEWS_API_URL,
+                headers={"API-KEY": ASKEDGAR_API_KEY, "Content-Type": "application/json"},
+                params={"ticker": ticker, "offset": 0, "limit": 100},
+                timeout=10,
+            )
+            data = resp.json()
+            if data.get("status") == "success":
+                return data.get("results", [])
+            print(f"News API [{resp.status_code}] {ticker}: {data}")
+        except Exception as e:
+            print(f"News API error for {ticker}: {e}")
+        return None
+    return _cached_fetch(f"news:{ticker}", _fetch, ttl=CACHE_TTL_MISS_SECS)
+
+
+def extract_news_items(results: list[dict]) -> tuple[list[dict], str | None, str | None, str | None]:
+    """Parse raw news results into (headlines[:2], grok_line, grok_date, grok_url)."""
+    headlines = []
+    grok_line = grok_date = grok_url = None
+    if not results:
+        return headlines, grok_line, grok_date, grok_url
+    for r in results:
+        ft = r.get("form_type")
+        if ft in ("news", "8-K", "6-K") and len(headlines) < 2:
+            headlines.append(r)
+        if ft == "grok" and grok_line is None:
+            summary = r.get("summary", "")
+            for line in summary.split("\n"):
+                line = line.strip().lstrip("-").strip()
+                if line:
+                    grok_line = line[:240] + ("..." if len(line) > 240 else "")
+                    break
+            grok_date = r.get("created_at") or r.get("filed_at", "")
+            grok_url = r.get("url") or r.get("document_url")
+    return headlines, grok_line, grok_date, grok_url
+
+
+def _news_headline(item: dict) -> str:
+    if item.get("title"):
+        return item["title"]
+    summary = item.get("summary", "")
+    if summary.startswith("HEADLINE:"):
+        return summary.split("HEADLINE:")[1].split("\n")[0].strip()
+    return f"{item.get('form_type', '')} Filing"
 
 
 # ── Overlay UI ──────────────────────────────────────────────────────────────
@@ -520,7 +575,9 @@ class DilutionOverlay:
         _bind_all(card)
 
     def _show_data(self, ticker: str, dilution: dict, screener: dict | None,
-                   report: dict | None):
+                   report: dict | None, news_headlines: list | None = None,
+                   grok_line: str | None = None, grok_date: str | None = None,
+                   grok_url: str | None = None):
         self._clear()
 
         dilution_url = f"https://app.askedgar.io/ticker/{ticker}/dilution"
@@ -543,6 +600,10 @@ class DilutionOverlay:
             )
         else:
             self.info_label.config(text="")
+
+        # ── News & Filings card ──
+        if news_headlines or grok_line:
+            self._add_news_card(news_headlines or [], grok_line, grok_date, grok_url)
 
         # ── Risk badges grid ──
         if has_dilution:
@@ -620,6 +681,70 @@ class DilutionOverlay:
 
         if url:
             self._bind_card_click(card, url)
+
+    def _add_news_card(self, headlines: list[dict], grok_line: str | None,
+                       grok_date: str | None, grok_url: str | None):
+        """News/filings feed card with colored source stripes."""
+        SOURCE_COLORS = {
+            "news": "#1F8FB3",
+            "8-K": "#A85C14",
+            "6-K": "#A85C14",
+            "grok": "#7B3FA0",
+        }
+        card = self._make_card(self.content_frame, title="News & Filings")
+        body = tk.Frame(card, bg=BG_CARD, padx=8, pady=8)
+        body.pack(fill="x")
+
+        def _add_feed_row(parent, form_type, text, url, date=""):
+            source_color = SOURCE_COLORS.get(form_type, "#555555")
+            tag = form_type.upper() if form_type != "news" else "NEWS"
+
+            row = tk.Frame(parent, bg=BG_ROW,
+                           highlightbackground=BORDER_INNER, highlightthickness=1)
+            row.pack(fill="x", pady=2)
+
+            stripe = tk.Label(
+                row, text=tag, fg="white", bg=source_color,
+                font=("Consolas", 8, "bold"), width=5, padx=4, pady=8,
+            )
+            stripe.pack(side="left", fill="y")
+
+            content = tk.Frame(row, bg=BG_ROW, padx=10, pady=6)
+            content.pack(side="left", fill="both", expand=True)
+
+            if date:
+                tk.Label(content, text=date, fg=FG_DIM, bg=BG_ROW,
+                         font=FONT_MONO, anchor="w").pack(fill="x")
+
+            hl = tk.Label(content, text=text, fg="white", bg=BG_ROW,
+                          font=FONT_UI_BOLD, anchor="w", wraplength=200,
+                          justify="left")
+            hl.pack(fill="x")
+
+            def _rewrap(event, lbl=hl):
+                lbl.config(wraplength=max(event.width - 30, 100))
+            content.bind("<Configure>", _rewrap)
+
+            if url:
+                row.config(cursor="hand2")
+                for w in (row, stripe, content, hl):
+                    w.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+                    w.config(cursor="hand2")
+                for child in content.winfo_children():
+                    child.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+                    child.config(cursor="hand2")
+
+        for item in headlines:
+            headline = _news_headline(item)
+            url = item.get("url") or item.get("document_url")
+            form = item.get("form_type", "")
+            raw_date = item.get("created_at") or item.get("filed_at", "")
+            date = raw_date[:16].replace("T", " ")
+            _add_feed_row(body, form, headline, url, date)
+
+        if grok_line:
+            grok_date_str = (grok_date or "")[:16].replace("T", " ")
+            _add_feed_row(body, "grok", grok_line, grok_url, grok_date_str)
 
     def _add_research_report_card(self, ticker: str, report: dict | None):
         """Show the research report text, or a placeholder if none available."""
@@ -864,14 +989,18 @@ class DilutionOverlay:
         self._show_loading(ticker)
 
         def fetch():
-            with ThreadPoolExecutor(max_workers=3) as ex:
+            with ThreadPoolExecutor(max_workers=4) as ex:
                 f_dilution = ex.submit(fetch_dilution_data, ticker)
                 f_screener = ex.submit(fetch_screener_data, ticker)
                 f_report = ex.submit(fetch_research_report, ticker)
+                f_news = ex.submit(fetch_news, ticker)
                 dilution = f_dilution.result()
                 screener = f_screener.result()
                 report = f_report.result()
-            self.root.after(0, self._show_data, ticker, dilution or {}, screener, report)
+                news_results = f_news.result()
+            headlines, grok_line, grok_date, grok_url = extract_news_items(news_results or [])
+            self.root.after(0, self._show_data, ticker, dilution or {}, screener,
+                            report, headlines, grok_line, grok_date, grok_url)
 
         threading.Thread(target=fetch, daemon=True).start()
 
